@@ -1,5 +1,14 @@
 [
   {
+    "versjon": "2.13.0",
+    "dato": "2026-12-14",
+    "punkt": [
+      "Du kan ha flere Hauge Maskin-vinduer åpne samtidig, for eksempel ett på hver skjerm. Trykk på den nye knappen øverst til høyre (to firkanter), trykk Ctrl+Shift+N, eller høyreklikk på ikonet i oppgavelinja og velg Nytt vindu.",
+      "Hold inne Shift og klikk på en side i menyen, eller klikk med midtknappen, så åpnes siden i et nytt vindu.",
+      "Legger du til, endrer eller sletter en side i ett vindu, ser du det med en gang i de andre."
+    ]
+  },
+  {
     "versjon": "2.12.3",
     "dato": "2026-11-03",
     "punkt": [

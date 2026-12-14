@@ -264,7 +264,13 @@ function renderNav() {
       btn.dataset.id = p.id;
       btn.dataset.navn = p.name;
       tegnSideTall(btn, sideTall[p.id] || 0, false);
-      btn.addEventListener('click', () => openPage(p.id));
+      // Shift-klikk eller klikk med midtknappen åpner siden i et nytt vindu.
+      btn.addEventListener('click', (e) => {
+        if (e.shiftKey) window.hm.nyttVindu(p.id);
+        else openPage(p.id);
+      });
+      btn.addEventListener('auxclick', (e) => { if (e.button === 1) window.hm.nyttVindu(p.id); });
+      btn.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
       btn.addEventListener('contextmenu', (e) => { e.preventDefault(); openModal(p.id); });
       nav.appendChild(btn);
     }
@@ -1384,6 +1390,7 @@ $('nyttModal').addEventListener('click', (e) => {
   if (e.target === $('nyttModal')) $('nyttModal').hidden = true;
 });
 
+$('btnNyttVindu').addEventListener('click', () => window.hm.nyttVindu());
 $('btnMin').addEventListener('click', () => window.hm.minimize());
 $('btnMax').addEventListener('click', () => window.hm.toggleMaximize());
 $('btnClose').addEventListener('click', () => window.hm.close());
@@ -1427,7 +1434,8 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.ctrlKey && e.key.toLowerCase() === 'r') { e.preventDefault(); activeWebview()?.reload(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); $('search').focus(); }
-  if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); openModal(); }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); window.hm.nyttVindu(); }
+  else if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); openModal(); }
   if (e.altKey && e.key === 'ArrowLeft') navHist(activeWebview())?.goBack();
   if (e.altKey && e.key === 'ArrowRight') navHist(activeWebview())?.goForward();
 });
@@ -1530,6 +1538,32 @@ function aapneMaal(maal) {
 $('btnInnboks').addEventListener('click', () => openPage(INNBOKS_ID));
 window.hm.onInnboksTilstand(visInnboks);
 window.hm.onInnboksAapne(aapneMaal);
+
+/* ---------- Flere vinduer ---------- */
+// Et annet vindu har lagret sidelista. Vi tar over den, men beholder siden dette vinduet viser.
+// Ellers ville neste lagring herfra skrevet over endringen der.
+window.hm.onDataEndret((ny) => {
+  if (!ny || !Array.isArray(ny.pages)) return;
+  const synkFoer = `${data.settings?.syncMinutes}|${data.settings?.sharedUrl}`;
+  data = ny;
+  data.shared = data.shared || [];
+  data.overrides = data.overrides || {};
+  data.icons = data.icons || {};
+  data.deleted = data.deleted || [];
+  data.settings = data.settings || {};
+  // Faner for sider som er fjernet eller skjult der, forsvinner her også.
+  viewport.querySelectorAll('webview').forEach((w) => {
+    if (w.dataset.id !== INNBOKS_ID && !findPage(w.dataset.id)) w.remove();
+  });
+  if (activeId && !findPage(activeId)) {
+    activeId = null;
+    $('empty').style.display = '';
+  }
+  renderNav();
+  syncToolbar();
+  oppdaterFyllKnapp();
+  if (synkFoer !== `${data.settings.syncMinutes}|${data.settings.sharedUrl}`) restartSyncTimer();
+});
 
 /* ---------- Oppstart ---------- */
 (async function init() {

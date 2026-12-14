@@ -12,7 +12,13 @@ const Innboks = require('./innboks');
 const Bakgrunn = require('./bakgrunn');
 const Fjernhjelp = require('./fjernhjelp');
 
+// Hovedvinduet er det som skjules i systemstatusfeltet når det lukkes. Ekstra vinduer (Nytt vindu,
+// for flere skjermer) lukkes helt. Alle appvinduene står i vinduer; vinduer som en side åpner med
+// window.open, gjør det ikke.
 let mainWindow = null;
+const vinduer = new Set();
+// Vinduet som sist hadde fokus. Varsler og «Åpne i …» havner der.
+let sistBrukt = null;
 // Settes når appen faktisk skal avslutte: Avslutt i systemstatusfeltet, en oppdatering, eller
 // Windows som logger av. Ellers betyr lukk bare skjul, mens Innboks er koblet til.
 let avslutter = false;
@@ -125,8 +131,11 @@ function writeData(data) {
   return true;
 }
 
-function createWindow() {
-  mainWindow = new BrowserWindow({
+// ekstra: et vindu til, ved siden av hovedvinduet. fra: vinduet det ble åpnet fra; det nye legges
+// litt forskjøvet over det, på samme skjerm. side: siden det nye vinduet skal vise.
+function createWindow({ ekstra = false, fra = null, side = null } = {}) {
+  const plass = fra && !fra.isDestroyed() ? fra.getNormalBounds() : null;
+  const win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 940,
@@ -145,28 +154,83 @@ function createWindow() {
     }
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
-  const skjul = skjultVedStart;
-  skjultVedStart = false;
-  mainWindow.once('ready-to-show', () => { if (!skjul) mainWindow.show(); });
-  mainWindow.on('close', (e) => {
+  if (plass) {
+    // Med skalering (125 % o.l.) runder Windows størrelsen litt opp. Uten rettingen ville hvert
+    // vindu åpnet fra et annet blitt noen punkter større enn det.
+    const maal = { x: plass.x + 32, y: plass.y + 32, width: plass.width, height: plass.height };
+    win.setBounds(maal);
+    const fikk = win.getBounds();
+    if (fikk.width !== maal.width || fikk.height !== maal.height) {
+      win.setBounds({ ...maal, width: 2 * maal.width - fikk.width, height: 2 * maal.height - fikk.height });
+    }
+  }
+
+  vinduer.add(win);
+  if (!ekstra || !mainWindow) mainWindow = win;
+
+  win.loadFile(path.join(__dirname, 'index.html'));
+  const skjul = !ekstra && skjultVedStart;
+  if (!ekstra) skjultVedStart = false;
+  win.once('ready-to-show', () => { if (!skjul) win.show(); });
+  // Samme vei som «Åpne i …» fra Innboks: grensesnittet venter selv til det er klart.
+  win.webContents.once('did-finish-load', () => {
+    if (side) win.webContents.send('innboks:aapne', { sideId: side, lenke: null });
+    if (sisteOppdatering) win.webContents.send(sisteOppdatering.channel, sisteOppdatering.payload);
+  });
+  win.on('close', (e) => {
+    // Bare hovedvinduet skjules. Et ekstra vindu lukkes som i alle andre programmer.
+    if (win !== mainWindow) return;
     if (avslutter || !gjeldendeBakgrunn().lukkTilStatusfelt) return;
     e.preventDefault();
-    mainWindow.hide();
+    win.hide();
   });
   // Windows som logger av eller slår seg av, skal ikke stoppes av at lukk betyr skjul.
-  mainWindow.on('session-end', () => { avslutter = true; });
+  win.on('session-end', () => { avslutter = true; });
 
   const sendState = () => {
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('window:state', { maximized: mainWindow.isMaximized() });
+    if (!win.isDestroyed()) {
+      win.webContents.send('window:state', { maximized: win.isMaximized() });
     }
   };
-  mainWindow.on('maximize', sendState);
-  mainWindow.on('unmaximize', sendState);
+  win.on('maximize', sendState);
+  win.on('unmaximize', sendState);
   // Oppgavelinja blinker når noe haster (se vakta under Innboks), til vinduet får fokus.
-  mainWindow.on('focus', () => mainWindow.flashFrame(false));
-  mainWindow.on('closed', () => { mainWindow = null; });
+  win.on('focus', () => {
+    sistBrukt = win;
+    for (const v of vinduer) v.flashFrame(false);
+  });
+  win.on('closed', () => {
+    vinduer.delete(win);
+    if (sistBrukt === win) sistBrukt = null;
+    // Lukkes hovedvinduet helt mens andre vinduer er åpne, tar det eldste av dem over.
+    if (mainWindow === win) mainWindow = vinduer.values().next().value || null;
+  });
+  return win;
+}
+
+// Appvinduet en melding kom fra, eller null om den kom fra noe annet (en fane, et sprettoppvindu).
+function vinduFor(e) {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  return win && vinduer.has(win) && !win.isDestroyed() ? win : null;
+}
+
+function tilAlle(kanal, nyttelast, unntatt = null) {
+  for (const win of vinduer) {
+    if (win !== unntatt && !win.isDestroyed()) win.webContents.send(kanal, nyttelast);
+  }
+}
+
+// Vinduet som skal vise noe brukeren ba om fra utsiden (varsel, statusfeltet): det som sist hadde
+// fokus, så lenge det er fremme, ellers hovedvinduet.
+function maalVindu() {
+  if (sistBrukt && !sistBrukt.isDestroyed() && sistBrukt.isVisible()) return sistBrukt;
+  return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+}
+
+function nyttVindu(fra = null, side = null) {
+  if (!vinduer.size) return visVindu();
+  const kilde = fra || maalVindu();
+  createWindow({ ekstra: true, fra: kilde && kilde.isVisible() && !kilde.isMinimized() ? kilde : null, side });
 }
 
 // Lenker som åpner nytt vindu, blir værende inne i appen. Sender vi dem ut til
@@ -243,6 +307,23 @@ app.on('web-contents-created', (_e, contents) => {
 // build.appId i package.json, ellers forsvinner varslene fra den installerte appen uten en lyd.
 app.setAppUserModelId('no.haugemaskin.app');
 
+const NYTT_VINDU_FLAGG = '--nytt-vindu';
+
+// Høyreklikk på ikonet i oppgavelinja gir «Nytt vindu». Bare i den installerte appen: i utvikling
+// er execPath selve Electron, som ikke vet hvilken app den skal starte.
+function lagHoppliste() {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  const exe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  app.setUserTasks([{
+    program: exe,
+    arguments: NYTT_VINDU_FLAGG,
+    iconPath: exe,
+    iconIndex: 0,
+    title: 'Nytt vindu',
+    description: 'Åpne Hauge Maskin i et vindu til, for eksempel på en annen skjerm',
+  }]);
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -250,6 +331,8 @@ if (!app.requestSingleInstanceLock()) {
   // også når det ligger skjult i systemstatusfeltet.
   app.on('second-instance', (_e, argv) => {
     if (Bakgrunn.startSkjult(argv, true)) return;
+    // «Nytt vindu» i hopplista på oppgavelinja starter appen med dette flagget.
+    if (argv.includes(NYTT_VINDU_FLAGG)) return nyttVindu();
     visVindu();
   });
 }
@@ -261,6 +344,7 @@ app.whenReady().then(async () => {
   createWindow();
   if (innboksKobling) vakt.start();
   brukBakgrunn();
+  lagHoppliste();
   setupAutoUpdate();
   fangNedlastinger();
   app.on('activate', () => {
@@ -365,9 +449,7 @@ const attachDir = () => {
 let vedlegg = []; // { path, name, size, time }
 
 function sendVedlegg() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('attach:changed', vedlegg);
-  }
+  tilAlle('attach:changed', vedlegg);
 }
 
 function ryddVedlegg() {
@@ -759,6 +841,8 @@ ipcMain.handle('shared:publish', async (_e, { pages, message }) => {
 /* ---------- Automatisk oppdatering ---------- */
 // Appen ser etter nye versjoner på GitHub, laster dem ned i bakgrunnen og
 // installerer dem når brukeren starter appen på nytt.
+let sisteOppdatering = null;
+
 function setupAutoUpdate() {
   if (!app.isPackaged) return; // gir bare mening i en installert app
 
@@ -766,7 +850,9 @@ function setupAutoUpdate() {
   autoUpdater.autoInstallOnAppQuit = true;
 
   const send = (channel, payload) => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+    // Et vindu som åpnes etterpå, skal også få vite at en oppdatering er klar.
+    if (channel !== 'update:progress') sisteOppdatering = { channel, payload };
+    tilAlle(channel, payload);
   };
 
   autoUpdater.on('update-available', (info) => send('update:available', { version: info.version }));
@@ -814,10 +900,32 @@ ipcMain.handle('nytt:sett', () => {
 });
 
 ipcMain.handle('data:load', () => readData());
-ipcMain.handle('data:save', (_e, data) => {
+
+// Hvert vindu har sin egen kopi av sidelisten og lagrer hele den. De andre vinduene får derfor
+// den nye lista med en gang, ellers ville neste lagring fra dem skrevet over endringen.
+// Hvilken side et vindu viser (activeId), er vinduets egen sak og sendes ikke videre.
+let sistDelt = null;
+const utenAktiv = (data) => JSON.stringify({ ...data, settings: { ...data.settings, activeId: null } });
+
+function delData(data, fra) {
+  const nokkel = utenAktiv(data);
+  if (nokkel === sistDelt) return;
+  sistDelt = nokkel;
+  tilAlle('data:endret', data, fra);
+}
+
+ipcMain.handle('data:save', (e, data) => {
   const ok = writeData(data);
+  delData(data, vinduFor(e));
   brukBakgrunn();
   return ok;
+});
+
+ipcMain.handle('vindu:nytt', (e, side) => {
+  const fra = vinduFor(e);
+  if (!fra) return false;
+  nyttVindu(fra, typeof side === 'string' && side.length < 300 ? side : null);
+  return true;
 });
 ipcMain.handle('shell:open', (_e, url) => shell.openExternal(url));
 
@@ -853,13 +961,14 @@ ipcMain.handle('adminbord-bro:hurtighjelp', (e) => {
   return startHurtighjelp();
 });
 
-ipcMain.handle('window:minimize', () => mainWindow && mainWindow.minimize());
-ipcMain.handle('window:maximize', () => {
-  if (!mainWindow) return false;
-  if (mainWindow.isMaximized()) mainWindow.unmaximize(); else mainWindow.maximize();
-  return mainWindow.isMaximized();
+ipcMain.handle('window:minimize', (e) => vinduFor(e)?.minimize());
+ipcMain.handle('window:maximize', (e) => {
+  const win = vinduFor(e);
+  if (!win) return false;
+  if (win.isMaximized()) win.unmaximize(); else win.maximize();
+  return win.isMaximized();
 });
-ipcMain.handle('window:close', () => mainWindow && mainWindow.close());
+ipcMain.handle('window:close', (e) => vinduFor(e)?.close());
 
 ipcMain.handle('shared:sync', async () => {
   const data = readData();
@@ -876,8 +985,8 @@ ipcMain.handle('shared:sync', async () => {
   }
 });
 
-ipcMain.handle('image:pick', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+ipcMain.handle('image:pick', async (e) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(vinduFor(e), {
     title: 'Velg bilde',
     properties: ['openFile'],
     filters: [{ name: 'Bilde', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp'] }]
@@ -893,8 +1002,8 @@ ipcMain.handle('image:pick', async () => {
   return { dataUrl: `data:${mime};base64,${fs.readFileSync(file).toString('base64')}` };
 });
 
-ipcMain.handle('data:export', async () => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+ipcMain.handle('data:export', async (e) => {
+  const { canceled, filePath } = await dialog.showSaveDialog(vinduFor(e), {
     title: 'Eksporter sider',
     defaultPath: 'hauge-maskin-sider.json',
     filters: [{ name: 'JSON', extensions: ['json'] }]
@@ -904,8 +1013,8 @@ ipcMain.handle('data:export', async () => {
   return true;
 });
 
-ipcMain.handle('data:import', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+ipcMain.handle('data:import', async (e) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(vinduFor(e), {
     title: 'Importer sider',
     properties: ['openFile'],
     filters: [{ name: 'JSON', extensions: ['json'] }]
@@ -915,6 +1024,7 @@ ipcMain.handle('data:import', async () => {
     const data = JSON.parse(fs.readFileSync(filePaths[0], 'utf8'));
     if (!Array.isArray(data.pages)) return null;
     writeData(data);
+    delData(data, vinduFor(e));
     return data;
   } catch {
     return null;
@@ -933,14 +1043,10 @@ const AVVIST = { ok: false, feil: 'Bare Innboks kan bruke dette.' };
 let innboksKobling = null; // { enhetId, nokkel, url, anonNokkel }, bare i hovedprosessen
 let innboksTilstand = { koblet: false, uleste: 0, haster: 0, ulestePerKilde: {}, kildeRot: {} };
 
-function sendTilVindu(kanal, nyttelast) {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(kanal, nyttelast);
-}
-
 function settInnboksTilstand(ny) {
   const varKoblet = innboksTilstand.koblet;
   innboksTilstand = { ...innboksTilstand, ...ny };
-  sendTilVindu('innboks:tilstand', { ...innboksTilstand, portabel: PORTABEL });
+  tilAlle('innboks:tilstand', { ...innboksTilstand, portabel: PORTABEL });
   // Kobling og frakobling endrer statusfelt og autostart. Ellers er det bare teksten.
   if (varKoblet !== innboksTilstand.koblet) brukBakgrunn();
   else if (statusfelt) statusfelt.setToolTip(Bakgrunn.statusfeltTekst(innboksTilstand));
@@ -1029,12 +1135,16 @@ ipcMain.handle('innboks-bro:aapne', (e, lenke) => {
   if (!fraInnboks(e)) return AVVIST;
   const maal = Lenke.maalForLenke(lenke, readData());
   if (!maal) return { ok: false, feil: 'Ingen side i appen passer til lenken.' };
-  sendTilVindu('innboks:aapne', maal);
+  // Siden åpnes i det vinduet Innboks-fanen står i.
+  const host = e.sender.hostWebContents;
+  const win = host ? BrowserWindow.fromWebContents(host) : null;
+  if (!win || !vinduer.has(win) || win.isDestroyed()) return { ok: false, feil: 'Fant ikke vinduet.' };
+  win.webContents.send('innboks:aapne', maal);
   return { ok: true };
 });
 
-// Kanalene under er for hovedvinduet alene. En fane med broen skal ikke kunne sette merket.
-const fraHovedvinduet = (e) => !!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents;
+// Kanalene under er for appvinduene alene. En fane med broen skal ikke kunne sette merket.
+const fraHovedvinduet = (e) => !!vinduFor(e);
 
 ipcMain.handle('innboks:hent-tilstand', (e) => {
   if (!fraHovedvinduet(e)) return null;
@@ -1045,13 +1155,15 @@ ipcMain.handle('innboks:hent-tilstand', (e) => {
 // tegner det (det har canvas og skrift), hovedprosessen setter det.
 ipcMain.handle('innboks:merke', (e, dataUrl) => {
   if (!fraHovedvinduet(e)) return false;
+  // Hvert vindu har sin egen knapp i oppgavelinja og tegner sitt eget merke.
+  const win = vinduFor(e);
   if (dataUrl === null) {
-    mainWindow.setOverlayIcon(null, '');
+    win.setOverlayIcon(null, '');
     return true;
   }
   if (typeof dataUrl !== 'string' || dataUrl.length > 100000 || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(dataUrl)) return false;
   const n = innboksTilstand.uleste;
-  mainWindow.setOverlayIcon(nativeImage.createFromDataURL(dataUrl), n + (n === 1 ? ' ulest' : ' uleste') + ' i Innboks');
+  win.setOverlayIcon(nativeImage.createFromDataURL(dataUrl), n + (n === 1 ? ' ulest' : ' uleste') + ' i Innboks');
   return true;
 });
 
@@ -1067,7 +1179,8 @@ const vakt = Innboks.lagVakt({
   vis: visInnboksVarsel,
   tilstand: settInnboksTilstand,
   blink: () => {
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) mainWindow.flashFrame(true);
+    if ([...vinduer].some((v) => !v.isDestroyed() && v.isFocused())) return;
+    maalVindu()?.flashFrame(true);
   },
   // Navet kjenner ikke nøkkelen lenger: enheten er fjernet i Innboks, eller personen er tatt ut.
   // Feiler slettingen, står vakta stille til neste start, og da får navet spørsmålet på nytt.
@@ -1079,22 +1192,24 @@ const vakt = Innboks.lagVakt({
 
 // Viser vinduet, også når det er skjult i systemstatusfeltet eller lukket helt. etterpaa kjøres
 // når grensesnittet kan ta imot meldinger.
+// Med flere vinduer åpne er det vinduet som sist hadde fokus. etterpaa får vinduet.
 function visVindu(etterpaa) {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    createWindow();
-    mainWindow.webContents.once('did-finish-load', () => {
-      mainWindow.show();
-      if (etterpaa) etterpaa();
+  let win = maalVindu();
+  if (!win) {
+    win = createWindow();
+    win.webContents.once('did-finish-load', () => {
+      win.show();
+      if (etterpaa) etterpaa(win);
     });
     return;
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
   if (!etterpaa) return;
   // Laster grensesnittet fortsatt, ville meldingen gått tapt.
-  if (mainWindow.webContents.isLoading()) mainWindow.webContents.once('did-finish-load', etterpaa);
-  else etterpaa();
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', () => etterpaa(win));
+  else etterpaa(win);
 }
 
 function visInnboksVarsel(v) {
@@ -1120,7 +1235,7 @@ function visInnboksVarsel(v) {
 // Klikket tar deg dit saken er, og merker den som lest for eieren av enheten. Tallet på knappen
 // hentes på nytt med en gang, ikke først om 15 sekunder.
 function aapneFraVarsel(v) {
-  visVindu(() => sendTilVindu('innboks:aapne', Lenke.maalForVarsel(v, readData())));
+  visVindu((win) => win.webContents.send('innboks:aapne', Lenke.maalForVarsel(v, readData())));
   const k = innboksKobling;
   if (!k || typeof v.sak_id !== 'string') return;
   Innboks.kallRpc(fetch, k, 'enhet_les', { p_nokkel: k.nokkel, p_sak: v.sak_id })
@@ -1157,7 +1272,7 @@ function brukBakgrunn() {
     statusfelt = null;
     // Uten ikon i systemstatusfeltet og uten synlig vindu kjører appen usynlig, uten noen vei
     // tilbake. Det skjer når navet avviser nøkkelen mens vinduet er skjult.
-    if (!avslutter && (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible())) visVindu();
+    if (!avslutter && ![...vinduer].some((v) => !v.isDestroyed() && v.isVisible())) visVindu();
   }
   if (statusfelt) statusfelt.setToolTip(Bakgrunn.statusfeltTekst(innboksTilstand));
 }
@@ -1166,7 +1281,8 @@ function lagStatusfelt() {
   statusfelt = new Tray(path.join(__dirname, '..', 'assets', 'icon.ico'));
   statusfelt.setContextMenu(Menu.buildFromTemplate([
     { label: 'Åpne Hauge Maskin', click: () => visVindu() },
-    { label: 'Åpne Innboks', click: () => visVindu(() => sendTilVindu('innboks:aapne', { sideId: Lenke.INNBOKS_ID, lenke: null })) },
+    { label: 'Åpne Innboks', click: () => visVindu((win) => win.webContents.send('innboks:aapne', { sideId: Lenke.INNBOKS_ID, lenke: null })) },
+    { label: 'Nytt vindu', click: () => nyttVindu() },
     { type: 'separator' },
     { label: 'Avslutt', click: () => { avslutter = true; app.quit(); } },
   ]));

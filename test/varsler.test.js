@@ -23,7 +23,7 @@ test('vakta henter, kvitterer og merker lest med RPC-ene i navet', () => {
 
 test('et klikk på varselet viser vinduet og går til målet fra maalForVarsel', () => {
   assert.match(MAIN, /varsel\.on\('click', \(\) => \{\s+glem\(\);\s+aapneFraVarsel\(v\);/);
-  assert.match(MAIN, /visVindu\(\(\) => sendTilVindu\('innboks:aapne', Lenke\.maalForVarsel\(v, readData\(\)\)\)\)/);
+  assert.match(MAIN, /visVindu\(\(win\) => win\.webContents\.send\('innboks:aapne', Lenke\.maalForVarsel\(v, readData\(\)\)\)\)/);
 });
 
 test('vakta startes ved oppstart og ved kobling, og stoppes ved frakobling', () => {
@@ -50,12 +50,14 @@ test('frakobling sletter filen før nøkkelen glemmes, og en feil gir svar uten 
   assert.doesNotMatch(kropp, /feil: [^']*(nokkel|innboksFil|\.message)/);
 });
 
-test('når ikonet i systemstatusfeltet fjernes og vinduet er skjult, vises vinduet', () => {
-  assert.match(MAIN, /statusfelt\.destroy\(\);\s+statusfelt = null;\s+(\/\/.*\s+)*if \(!avslutter && \(!mainWindow \|\| mainWindow\.isDestroyed\(\) \|\| !mainWindow\.isVisible\(\)\)\) visVindu\(\);/);
+test('når ikonet i systemstatusfeltet fjernes og ingen vinduer vises, vises vinduet', () => {
+  assert.match(MAIN, /statusfelt\.destroy\(\);\s+statusfelt = null;\s+(\/\/.*\s+)*if \(!avslutter && !\[\.\.\.vinduer\]\.some\(\(v\) => !v\.isDestroyed\(\) && v\.isVisible\(\)\)\) visVindu\(\);/);
 });
 
 test('visVindu venter til grensesnittet er lastet før meldingen sendes', () => {
-  assert.match(MAIN, /if \(mainWindow\.webContents\.isLoading\(\)\) mainWindow\.webContents\.once\('did-finish-load', etterpaa\);\s+else etterpaa\(\);/);
+  assert.match(MAIN, /if \(win\.webContents\.isLoading\(\)\) win\.webContents\.once\('did-finish-load', \(\) => etterpaa\(win\)\);\s+else etterpaa\(win\);/);
+  // Et nytt vindu får meldingen først når det er lastet.
+  assert.match(MAIN, /win = createWindow\(\);\s+win\.webContents\.once\('did-finish-load', \(\) => \{\s+win\.show\(\);\s+if \(etterpaa\) etterpaa\(win\);/);
 });
 
 test('en avslutning som stoppes av beforeunload, gjør at lukk igjen betyr skjul', () => {

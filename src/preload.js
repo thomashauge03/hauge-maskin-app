@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('hm', {
   loadData: () => ipcRenderer.invoke('data:load'),
   saveData: (data) => ipcRenderer.invoke('data:save', data),
+  // Et annet vindu har lagret sidelista.
+  onDataEndret: (cb) => ipcRenderer.on('data:endret', (_e, data) => cb(data)),
+  nyttVindu: (sideId) => ipcRenderer.invoke('vindu:nytt', sideId || null),
   exportData: () => ipcRenderer.invoke('data:export'),
   importData: () => ipcRenderer.invoke('data:import'),
   pickImage: () => ipcRenderer.invoke('image:pick'),
